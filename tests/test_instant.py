@@ -544,3 +544,22 @@ def test_open_refusals_stay_instant_and_never_call_planner(
 
     asyncio.run(run())
     assert net.calls == []
+
+
+@pytest.mark.parametrize(("spoken", "expected"), [
+    ("Type exactly hello from Freefall.", "hello from Freefall"),
+    ("Type, exactly: Hello for Freefall.", "Hello for Freefall"),
+    ("Type exactly salt and pepper please.", "salt and pepper please"),
+    ("Type exactly open Safari and press return.", "open Safari and press return"),
+    ("Type, banana.", "banana"),
+    ("Type: hello.", "hello"),
+])
+def test_spoken_literal_typing(spoken, expected):
+    intent = instant.match(spoken)
+    assert intent == instant.Intent("type", text=expected)
+    assert instant.plan(intent, 10, 10) == [f'type "{expected}"']
+
+
+def test_typing_task_still_needs_planning():
+    assert instant.match("Type a reply to Anna.") is None
+    assert instant.match("Type exactly abc\npress return") is None

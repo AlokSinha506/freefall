@@ -209,6 +209,17 @@ def match(
     # Do this before stripping sentence punctuation: a final dot or ! may
     # belong to the address. Keep multi-part requests on the planner path.
     request = _POLITE.sub("", text.strip())
+    # A spoken equivalent of quoting the entire payload. Keep connectors and
+    # trailing "please" literal. Never interpret the payload as another action.
+    literal = re.fullmatch(r"type[,:]?\s+exactly[,:]?\s+(.+)", request, re.I)
+    if literal:
+        body = literal[1].rstrip(" .!")
+        quoted = _quoted(body)
+        if quoted is not None:
+            body = quoted
+        if body and len(body) <= MAX_TYPE_CHARS and body.isprintable():
+            return Intent("type", text=body)
+        return None
     if please := _PLEASE_SUFFIX.search(request):
         request = request[: please.start()].rstrip().removesuffix(",")
     if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
@@ -261,7 +272,7 @@ def match(
                 return None
             return Intent("press", keys=_shortcut_keys(m.lastgroup, platform))
 
-    if verb == "type" and rest:
+    if verb in ("type", "type,", "type:") and rest:
         q = _quoted(rest)
         if q is not None:
             body = q
