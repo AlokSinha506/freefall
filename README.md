@@ -481,6 +481,7 @@ circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the
 | zoom in, zoom out | `press cmd+=`, `press cmd+-` |
 | press cmd+t, press return | `press ...` |
 | click, double click, right click | at the pointer when you release the talk shortcut (⌃Space by default) |
+| Open Safari and search for red panda facts | In Private mode with Safari selected on macOS, opens one Google search URL in Safari. Google receives the search terms and normal browser request data. The normal action checks still apply. |
 | type exactly hello from Freefall | Types the words after “type exactly” as one command, even when they include “from” or “and”. For a predictable target, select one app in Private mode. |
 | type hello, type "see you at 5, ok" | `type "..."` (quote text that reads like a task) |
 | open Safari, open the Downloads folder | `open "..."`: Background opens without taking focus, Drive brings it forward, Dry-run only checks the name |
@@ -493,6 +494,18 @@ On macOS, `open` can use an app's localized display name even when the Mac uses 
 Coordinates are screenshot pixels; the executor maps them to screen points. When the app limits itself to one target app, each turn also lists that app's accessibility elements as `#N`, and the model can act on an element by its number instead of guessing pixels. The app checks the element again right before acting and refuses if it changed.
 
 For models that use a 0–1000 grid, Guide scales each point of a pen or marker stroke to the screenshot. It clips the bounds of boxes, highlights, ellipses and eraser marks to the frame. If both ends of a line or arrow land on one pixel, Guide rejects it.
+
+### Switching apps by voice on macOS
+
+In Freefall, choose whole-screen capture and enable **Allow Drive mode**, then select **Drive**. This lets Freefall see the desktop and send mouse and keyboard input across apps. Keep confirmations enabled. Press Escape twice to stop.
+
+Hold Control + Space and say “Switch to Safari”, “Switch back to Codex”, or “Take me back to Notes”. Freefall checks the foreground app’s bundle identifier before saying “Done” for these direct switches. It looks in the standard macOS application folders. On Macs where ChatGPT.app has the identifier com.openai.codex, “Codex” resolves to that app. The normal planner handles more complex tasks. Private capture stays limited to the shared app.
+
+### Spoken feedback on macOS
+
+Choose **Private** capture, select Safari, and keep a regular Safari window visible on the current desktop before connecting. In **Background** mode with **Speak replies** enabled, “Ready” means Freefall received a frame. If you hear no cue, show the window on the same desktop and reconnect. A Safari window on another Space may be unavailable to capture.
+
+Hold Control + Space while speaking, then release. Try “Open Safari and search for red panda facts.” The app opens the encoded query in the shared browser without typing into the focused field. “Done” confirms the app acknowledged the action. A website can still block a search or take time to load. Silence or an incomplete command such as “Search for” prompts a retry. Press Escape twice to stop.
 
 ## What leaves your computer
 

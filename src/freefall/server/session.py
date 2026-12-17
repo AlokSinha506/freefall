@@ -15,7 +15,7 @@ from io import BytesIO
 
 from PIL import Image
 
-from .. import draw, instant
+from .. import draw, instant, mac_switch
 from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
@@ -275,6 +275,9 @@ class Session:
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
         self.job = None
+        self.spoken_job = None
+        self.mac_app = False
+        self.announced_ready = False
         # A Live `act` or `draw` batch holds the turn (live_turn). idle()
         # watches this as well as `job`: Live does not use `job`, and a second
         # turn would share one cmd_id. acting_owner is the Live tool task that
@@ -480,6 +483,8 @@ class Session:
         if platform is not None and platform not in PLATFORMS:
             raise ValueError("invalid platform")
         self.platform = platform
+        # The Swift desktop client sends a versioned client name and omits platform.
+        self.mac_app = resolve_platform(platform) == "macos" and str(data.get("client", "")).startswith("Freefall.app/")
         if data.get("app_notes") is False:
             self.app_notes = False
         await self.emit(
@@ -640,6 +645,27 @@ class Session:
         tags dropped, a stop word stops, anything else is the user's task)."""
         await self.listen(b"", transcript=text)
 
+    async def voice_reply(self, text):
+        # The Mac client applies the user's Speak replies switch and stops
+        # playback immediately when push-to-talk starts again.
+        if self.mac_app and not self.stopping and not self.audio:
+            await self.emit("say", text=text)
+
+    async def finish_voice(self, success, *, answered=False, missing_window=False):
+        if self.spoken_job is not asyncio.current_task():
+            return
+        self.spoken_job = None
+        if answered:
+            return
+        if missing_window:
+            await self.voice_reply("Show the shared window on this desktop, then reconnect Freefall.")
+        elif not success:
+            await self.voice_reply("I couldn't finish that. Could you rephrase it?")
+        elif self.mode in ("dry-run", "guide"):
+            await self.voice_reply("Preview only. No action taken.")
+        else:
+            await self.voice_reply("Done.")
+
     async def listen(self, pcm, early=None, transcript: str | None = None):
         try:
             failure = None
@@ -658,6 +684,7 @@ class Session:
             text = clean_transcript(text)
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
+                await self.voice_reply("I didn't catch that. Could you repeat it?")
                 return
             failure = "Speech recognized. Task did not start."
             if is_stop(text):
@@ -667,7 +694,24 @@ class Session:
                 await self.stop()
                 return
             if not self.guard_tripped():
+                if self.mac_app and text.casefold().strip(" .,!?") in {
+                    "uh", "um", "hmm", "open", "search", "search for", "type", "type exactly",
+                    "open safari and search", "open safari and search for",
+                }:
+                    await self.voice_reply("Could you repeat the full command?")
+                    return
+                if self.mac_app and self.private_capture and self.target_app.casefold() in {"safari", "com.apple.safari"}:
+                    if clarification := instant.safari_clarification(text):
+                        await self.voice_reply(clarification)
+                        return
+                    # Use the standard shortcuts, which always require approval.
+                    phrase = text.casefold().strip(" .,!?")
+                    if phrase in {"close this tab", "close the current tab", "close tab"}:
+                        text = "press cmd+w"
+                    elif phrase == "quit safari":
+                        text = "press cmd+q"
                 await self.start(text, user=True)  # spoken by the user
+                self.spoken_job = self.job
         except MissingSTTKey as exc:
             await self.audio_error(
                 _fit(
@@ -754,6 +798,13 @@ class Session:
                         # The JPEG comes first: until this arrives, _settle
                         # cannot tell whether the frame says when it was captured.
                         f.meta["meta_received"] = True
+                        if (
+                            self.mac_app and not self.announced_ready and self.frame_hold(f) is None
+                            and (self.mode == "drive" or (self.private_capture and self.mode == "background"))
+                        ):
+                            self.announced_ready = True
+                            if not self.current and not self.transcription:
+                                await self.voice_reply("Ready.")
                 # Readers wake on a push; this frame may only match now that
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
@@ -776,6 +827,7 @@ class Session:
                     return
                 if not self.audio:
                     await self.emit("error", code="audio_empty", message="No audio: hold the talk keys")
+                    await self.voice_reply("Hold the talk keys and try again.")
                     return
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
@@ -1109,7 +1161,14 @@ class Session:
             # the app the client reports in front (None when it does not say).
             front = self.state.get("frontmost_app")
             app = self.target_app or (front if isinstance(front, str) else None)
-            intent = instant.match(
+            # Only a private Safari session can guarantee that an HTTPS URL
+            # goes to Safari instead of the system's default browser.
+            intent = None
+            if user and self.private_capture and self.mac_app:
+                intent = instant.safari_search(text, self.target_app)
+            if user and self.mac_app and self.owner and self.capture_mode == "screen" and (mode or self.mode) == "drive":
+                intent = mac_switch.switch(text)
+            intent = intent or instant.match(
                 text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
             )
             if intent is not None:
@@ -1291,6 +1350,11 @@ class Session:
         self.current = None
         await self.publish_tasks(t.id, candidate)
         await self.label("Listening")
+        await self.finish_voice(
+            t.id not in self.stopped and bool(b.confirmed),
+            answered=bool(b.said) or t.id in self.asked,
+            missing_window=self.private_capture and self.ring.newest() is None,
+        )
 
     async def task_crashed(self, t, exc: Exception) -> None:
         """An unexpected exception ended the task: name it instead of a bare "Task failed"."""
@@ -1348,10 +1412,26 @@ class Session:
                     raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
+                    if self.private_capture:
+                        raise instant.InstantError(
+                            "No shared window. Show a regular window on this desktop, reconnect Freefall and try again."
+                        )
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
                 lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 await self.publish_tasks()
                 await b.raw(lines)
+                if intent.expected_bundle and b.timings and not any(
+                    m.extra.get("error") or m.extra.get("verdict") == "deny" for m in b.timings
+                ):
+                    # Client state is published on change every half second.
+                    # Never send follow-up keys or retry an activation blindly.
+                    for _ in range(40):
+                        if self.state.get("frontmost_bundle") == intent.expected_bundle:
+                            self.tasks.note(f"Verified foreground app: {intent.text}", t.id)
+                            break
+                        await asyncio.sleep(0.1)
+                    else:
+                        raise instant.InstantError("I couldn't verify which app came to the front.")
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
             if failed or len(b.timings) < len(lines):
@@ -1398,6 +1478,9 @@ class Session:
         self.current = None
         await self.publish_tasks()
         await self.label("Listening")
+        await self.finish_voice(
+            status == "done", missing_window=self.private_capture and self.ring.newest() is None
+        )
 
     def _log_instant(self, kind, status, timings):
         # Omit arguments, client errors and the placeholder model timestamps from raw().

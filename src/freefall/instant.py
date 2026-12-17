@@ -32,6 +32,7 @@ import math
 import re
 import unicodedata
 from dataclasses import dataclass
+from urllib.parse import urlencode
 
 from .act.keys import parse_combo
 from .platforms import resolve_platform
@@ -176,6 +177,7 @@ class Intent:
     count: int = 1
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
+    expected_bundle: str = ""  # foreground app to verify after a Drive switch
 
 
 def _quoted(s: str) -> str | None:
@@ -185,6 +187,41 @@ def _quoted(s: str) -> str | None:
     if len(s) >= 2 and s[0] == "“" and s[-1] == "”":
         return s[1:-1]
     return None
+
+
+def safari_clarification(text: str) -> str | None:
+    """Ask for a specific action instead of guessing at a destructive click."""
+    phrase = _POLITE.sub("", text.strip()).casefold().rstrip(" .!?")
+    if phrase.startswith(("close ", "quit ")) and phrase not in {
+        "close this tab", "close the current tab", "close tab", "quit safari",
+    }:
+        return "Do you mean close this tab or quit Safari? Please say the full command."
+    if re.match(
+        r"^(?:take me (?:back )?to|switch (?:back )?to|open|go back to|launch) "
+        r"(?:the )?(?:codex|codec|chatgpt|chrome|google chrome|textedit|finder|mail|notes|terminal)(?: screen)?(?:$| and )",
+        phrase,
+    ) and "." not in phrase:
+        return "I can only control Safari in Private mode. Switch apps or change the shared app."
+    return None
+
+
+def safari_search(text: str, target: str | None) -> Intent | None:
+    """One gated URL open in the named browser. Never type into the current field."""
+    if not target or target.casefold() not in {"safari", "com.apple.safari"}:
+        return None
+    if len(text) > 320 or not text.isprintable():
+        return None
+    request = _POLITE.sub("", text.strip())
+    match = re.fullmatch(
+        r"open safari,? (?:and |then |and then )?search (?:google )?for (.+)", request, re.I
+    )
+    if not match:
+        return None
+    query = match[1].strip().removesuffix(".").strip()
+    if not query or re.search(r"\b(?:then|and|afterwards)\b|[;]", query, re.I):
+        return None  # a follow-up instruction needs planning
+    url = "https://www.google.com/search?" + urlencode({"q": query})
+    return Intent("open", text=url) if len(url) <= MAX_LINK_CHARS else None
 
 
 def match(
